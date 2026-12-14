@@ -175,37 +175,50 @@ public class ACDataDataHandler: SegmentationHandler {
         let result = prepareSecureRequestSegments(request, resourceHandle: resourceHandle)
         switch result {
         case .success(let secureRequestSegments):
-            var commError: DeviceCommError? = nil
-            secureRequestSegments.forEach { requestSegment in
+            for requestSegment in secureRequestSegments {
                 do {
                     try writeACDataRequest(peripherialManager, request: requestSegment, timeout: timeout)
                 } catch let error {
                     log.error("%{public}@", String(describing: error))
-                    if let peripheralManagerError = error as? PeripheralManagerError {
-                        switch peripheralManagerError {
-                        case let .cbPeripheralError(error):
-                            guard let cbAttError = (error as? CBATTError) else { return }
-                            if cbAttError.isE2ECounterError() {
-                                delegate?.didEncounterE2ECounterError()
-                                commError = .commandFailed("E2E Counter Error")
-                            } else if cbAttError.isSegmentCounterError() {
-                                delegate?.didEncounterSegmentCounterError()
-                                commError = .commandFailed("Segment Counter Error")
-                            } else if cbAttError.isProcedureAlreadyInProgress() {
-                                commError = .procedureInProgress
-                            }
-                        default:
-                            return
-                        }
-                    }
+                    // A segment that did not land ends the request; the remaining segments
+                    // would only hand the peripheral a partial payload.
+                    return .failure(commError(for: error))
                 }
             }
-            guard let commError = commError else {
-                return .success
-            }
-            return .failure(commError)
+            return .success
         case .failure(let error):
             return .failure(.securityManagerError(error))
+        }
+    }
+
+    /// The comm error a failed segment write reports. Every failure is reported: a write
+    /// whose acknowledgement never arrived may still have reached the peripheral, so it is
+    /// a procedure timeout rather than a success.
+    func commError(for error: Error) -> DeviceCommError {
+        guard let peripheralManagerError = error as? PeripheralManagerError else {
+            return .commandFailed(error.localizedDescription)
+        }
+        switch peripheralManagerError {
+        case let .cbPeripheralError(error):
+            guard let cbAttError = (error as? CBATTError) else {
+                return .commandFailed(error.localizedDescription)
+            }
+            if cbAttError.isE2ECounterError() {
+                delegate?.didEncounterE2ECounterError()
+                return .commandFailed("E2E Counter Error")
+            } else if cbAttError.isSegmentCounterError() {
+                delegate?.didEncounterSegmentCounterError()
+                return .commandFailed("Segment Counter Error")
+            } else if cbAttError.isProcedureAlreadyInProgress() {
+                return .procedureInProgress
+            }
+            return .commandFailed("ATT error \(cbAttError.code.rawValue)")
+        case .timeout:
+            return .procedureTimeout
+        case .notReady:
+            return .deviceNotReady
+        case .unknownCharacteristic, .unknownService, .invalidResponse:
+            return .commandFailed(peripheralManagerError.localizedDescription)
         }
     }
     
