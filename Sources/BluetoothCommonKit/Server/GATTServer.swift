@@ -61,14 +61,16 @@ public class GATTServer: NSObject, GATTService {
     }
 
     func handleAddService() {
-        if wasServiceAddRequested == true,
-           CBManagerState.poweredOn == (peripheralManager.state)
-        {
-            for service in services {
-                peripheralManager.add(service)
-                ConsoleOut.shared.logMessage(message: "\(#function) service: \(service.debugDescription)")
-                ConsoleOut.shared.logMessage(message: "\(#function) service characteristics: \(service.characteristics.debugDescription)")
-            }
+        guard wasServiceAddRequested, peripheralManager.state == .poweredOn else { return }
+        // Bluetooth off and on again lands here a second time, and the manager may still hold the services:
+        // adding one twice is an assertion in Core Bluetooth. Clearing first costs nothing when it dropped
+        // them. Advertising waits for didAdd again, so a quick central never sees an empty table.
+        peripheralManager.removeAllServices()
+        wasServiceAdded = false
+        for service in services {
+            peripheralManager.add(service)
+            ConsoleOut.shared.logMessage(message: "\(#function) service: \(service.debugDescription)")
+            ConsoleOut.shared.logMessage(message: "\(#function) service characteristics: \(service.characteristics.debugDescription)")
         }
     }
 
