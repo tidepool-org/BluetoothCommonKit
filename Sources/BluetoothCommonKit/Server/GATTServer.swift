@@ -68,6 +68,9 @@ public class GATTServer: NSObject, GATTService {
         peripheralManager.removeAllServices()
         wasServiceAdded = false
         for service in services {
+            // The other assertion on the way back in: a characteristic that is not read-only may not carry a
+            // cached value when its service is added, and a write received before the power cycle leaves one.
+            service.characteristics?.forEach { ($0 as? CBMutableCharacteristic)?.value = nil }
             peripheralManager.add(service)
             ConsoleOut.shared.logMessage(message: "\(#function) service: \(service.debugDescription)")
             ConsoleOut.shared.logMessage(message: "\(#function) service characteristics: \(service.characteristics.debugDescription)")
@@ -109,7 +112,8 @@ public class GATTServer: NSObject, GATTService {
         let push = characteristic.properties.contains(.indicate) ? "Indicate" : "Notify"
         let recipients = onSubscribedCentrals.map { Self.describe($0) } ?? "all subscribed centrals"
         ConsoleOut.shared.logMessage(message: "\(push) \(forUUID) to \(recipients) data: \(data.hexadecimalString)")
-        characteristic.value = data
+        // Not cached on the characteristic: updateValue carries the payload, and a cached value on a notify or
+        // indicate characteristic is an assertion the next time the service is added (Bluetooth off and on).
         if peripheralManager.updateValue(data, for: characteristic, onSubscribedCentrals: onSubscribedCentrals) {
             observers?.readyToSend()
         }
