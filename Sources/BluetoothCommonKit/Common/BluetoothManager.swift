@@ -81,6 +81,7 @@ public class BluetoothManager: NSObject {
             if delegate != nil, oldValue == nil {
                 // allow reporting of discovered peripherals even if they were discovered previously.
                 discoveredPeripherals.removeAll()
+                reportedAdvertisements.removeAll()
             }
         }
     }
@@ -124,7 +125,12 @@ public class BluetoothManager: NSObject {
     }
     
     private(set) var discoveredPeripherals: [CBPeripheral] = []
-    
+
+    /// Isolated to `managerQueue`. What each discovered peripheral was last reported advertising.
+    /// The scan runs without duplicate filtering so a changed advertisement reaches the delegate;
+    /// this keeps unchanged repeats from being reported again.
+    private var reportedAdvertisements: [UUID: NSDictionary] = [:]
+
     /// Isolated to `managerQueue`. A rescan requested while Bluetooth was unavailable, run once it powers on.
     private var rescanPending = false
 
@@ -270,6 +276,7 @@ public class BluetoothManager: NSObject {
         peripheralManager = nil
         peripheralIdentifier = nil
         discoveredPeripherals = []
+        reportedAdvertisements = [:]
     }
 
     private func stopScanning() {
@@ -332,10 +339,25 @@ public class BluetoothManager: NSObject {
     private func scanForPeripherals() {
         dispatchPrecondition(condition: .onQueue(centralManagerQueue))
         log.debug("Scanning for peripherals")
+        // With duplicate filtering, a peripheral already discovered is not reported again when its
+        // advertisement changes while the scan runs. Repeats are filtered in `didDiscover` instead.
         centralManager.scanForPeripherals(
             withServices: servicesToDiscover,
-            options: nil
+            options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
         )
+    }
+
+    /// The advertisement fields worth reporting a change of. Core Bluetooth adds per-packet entries
+    /// that would make every repeat look new.
+    static func reportableAdvertisement(_ advertisementData: [String: Any]) -> NSDictionary {
+        let keys: Set<String> = [
+            CBAdvertisementDataLocalNameKey,
+            CBAdvertisementDataManufacturerDataKey,
+            CBAdvertisementDataServiceDataKey,
+            CBAdvertisementDataServiceUUIDsKey,
+            CBAdvertisementDataIsConnectable,
+        ]
+        return NSDictionary(dictionary: advertisementData.filter { keys.contains($0.key) })
     }
 
     // MARK: - Accessors
@@ -397,17 +419,25 @@ extension BluetoothManager: CBCentralManagerDelegate {
     public func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
         dispatchPrecondition(condition: .onQueue(centralManagerQueue))
 
-        log.info("%{public}@: %{public}@ %{public}@ %{public}@", #function, peripheral, advertisementData, RSSI)
-        if !discoveredPeripherals.contains(peripheral),
-            let delegate = delegate
-        {
+        guard let delegate else { return }
+
+        let advertisement = Self.reportableAdvertisement(advertisementData)
+        if discoveredPeripherals.contains(peripheral) {
+            // The scan allows duplicates: only a changed advertisement is news, and a peripheral
+            // already connecting is left to that connection.
+            guard reportedAdvertisements[peripheral.identifier] != advertisement, peripheral.state == .disconnected else { return }
+            log.info("%{public}@: advertisement changed %{public}@ %{public}@ %{public}@", #function, peripheral, advertisementData, RSSI)
+        } else {
+            log.info("%{public}@: %{public}@ %{public}@ %{public}@", #function, peripheral, advertisementData, RSSI)
             discoveredPeripherals.append(peripheral)
-            if delegate.bluetoothManager(self, shouldConnectPeripheral: peripheral, advertisementData: advertisementData) {
-                self.peripheral = peripheral
-                centralManager.connect(peripheral)
-            } else {
-                delegate.bluetoothManager(self, didDiscoverPeripheralWithName: peripheral.name, identifier: peripheral.identifier, advertisementData: advertisementData, signalStrength: RSSI)
-            }
+        }
+        reportedAdvertisements[peripheral.identifier] = advertisement
+
+        if delegate.bluetoothManager(self, shouldConnectPeripheral: peripheral, advertisementData: advertisementData) {
+            self.peripheral = peripheral
+            centralManager.connect(peripheral)
+        } else {
+            delegate.bluetoothManager(self, didDiscoverPeripheralWithName: peripheral.name, identifier: peripheral.identifier, advertisementData: advertisementData, signalStrength: RSSI)
         }
     }
     
